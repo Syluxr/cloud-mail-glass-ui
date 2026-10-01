@@ -11,6 +11,7 @@
   "vars": {
     "APP_MODE": "production"
   },
+  "previews": {},
   "observability": {
     "enabled": true,
     "logs": {

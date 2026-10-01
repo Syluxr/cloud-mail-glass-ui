@@ -30,7 +30,7 @@ Turso 仅保存资料、外观、有限图片和会话版本；不保存用户�
 
 ## 本地启动与验证
 
-需要 Node.js **22.12 或更高版本**、pnpm。首次下载项目后，在项目根目录运行：
+使用 Node.js **24.18.0** 和 pnpm **11.24.0**，与 Cloudflare 构建环境保持一致。项目通过 `package.json` 的 `packageManager` 固定 pnpm 版本。首次下载项目后，在项目根目录运行：
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -126,7 +126,20 @@ pnpm deploy
 
 5. 打开返回的 `workers.dev` 地址，访问 `/__app/config`，应返回 `mode: production`、`platform: cloudflare`。用专用测试账号检查登录、资料、权限与附件。
 
-也可以在 Cloudflare 的 **Workers & Pages → 该 Worker → Settings → Variables and Secrets** 中设置相同变量后重新部署。连接 Git 的 Workers 构建可使用 `pnpm install --frozen-lockfile`、`pnpm build:cloudflare`、`pnpm exec wrangler deploy`；变量仍配置为运行时变量。
+也可以在 Cloudflare 的 **Workers & Pages → 该 Worker → Settings → Variables and Secrets** 中设置相同变量后重新部署。
+
+连接 Git 的 Workers 构建使用仓库的 `master` 分支和根目录 `/`。在 **Settings → Build → Build Variables and Secrets** 中为生产及预览构建设置 `PNPM_VERSION=11.24.0`、`NODE_VERSION=24.18.0`；这些是构建变量，前述后端与数据库配置仍属于运行时变量。Cloudflare 的工具版本应显式设置，不能仅依赖 `packageManager` 字段。
+
+| 构建设置 | 值 |
+| --- | --- |
+| 依赖安装 | 自动执行 `pnpm install --frozen-lockfile` |
+| Build command | `pnpm --version && pnpm build:cloudflare` |
+| Production deploy command | `pnpm exec wrangler deploy` |
+| Preview deploy command | `pnpm exec wrangler preview` |
+
+`wrangler.jsonc` 包含预览部署必需的空 `previews` 区块。预览运行时配置需使用测试后端与数据库，并按需单独填写；生产运行时变量和密钥不会自动继承。[Workers 预览配置](https://developers.cloudflare.com/workers/previews/configuration/)
+
+`pnpm-workspace.yaml` 显式声明根包，并允许 `esbuild`、`workerd` 的必要安装脚本。若安装阶段报 `packages field missing or empty`，检查部署提交是否包含该声明，并确认构建变量中的 pnpm 版本。[Cloudflare 构建镜像与版本设置](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/#overriding-default-versions)
 
 同一账户下已有邮件 Worker 时，可选用 Service Binding：在配置中新增 `services: [{ "binding": "MAIL_BACKEND", "service": "实际邮件Worker名称" }]`。这是独立 Worker 的绑定，不修改被绑定的邮件 Worker。该方式仍须设置稳定的 `BACKEND_INSTANCE`、Turso 和会话密钥；网关调用既有 `/api/*` 接口。跨平台复用时，Vercel 继续使用 HTTPS 后端地址。[Service Binding 文档](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
 
@@ -137,7 +150,7 @@ pnpm deploy
 适用于个人、非商业使用的 Hobby 账户。**原邮件后端仍在 Cloudflare**；此处部署的是独立界面与本站 Node.js 网关。
 
 1. 将本项目上传到自己的 Git 仓库，排除 `.env.local`、`.dev.vars`、`node_modules/` 和构建产物。
-2. 在 Vercel 选择 **Add New → Project**，导入该仓库。Root Directory 选择本项目根目录；Framework Preset 选 **Other**。Node.js 最终版本由 `package.json` 的 `engines.node` 决定：当前 `>=22.12.0` 会在 Vercel 使用满足条件的最新受支持版本，核验时为 24.x，并可覆盖控制台的版本选择；本地最低要求仍为 22.12。[Vercel Node.js 版本规则](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
+2. 在 Vercel 选择 **Add New → Project**，导入该仓库。Root Directory 选择本项目根目录；Framework Preset 选 **Other**。Node.js 最终版本由 `package.json` 的 `engines.node` 决定：当前 `>=22.12.0` 会在 Vercel 使用满足条件的最新受支持版本，核验时为 24.x，并可覆盖控制台的版本选择；本地开发使用前述 Node.js 24.18.0，以满足固定工具链及依赖的要求。[Vercel Node.js 版本规则](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
 3. 项目会读取 `vercel.json`。如界面要求填写，配置如下：
 
 | 项目 | 值 |
