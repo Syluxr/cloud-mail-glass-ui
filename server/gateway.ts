@@ -15,8 +15,6 @@ import {
   resolveBackendUrl,
   sessionCookie,
 } from "../worker/route-policy.js";
-import { Conflict, openStore } from "./store.js";
-import type { Store } from "./store.js";
 import { seal, unseal } from "./session.js";
 import {
   appearanceData,
@@ -32,13 +30,9 @@ export interface GatewayEnv {
   PLATFORM?: string;
   BACKEND_API_BASE?: string;
   BACKEND_INSTANCE?: string;
-  TURSO_DATABASE_URL?: string;
-  TURSO_AUTH_TOKEN?: string;
   SESSION_SECRET?: string;
   ALLOWED_ORIGINS?: string;
   MAIL_BACKEND?: { fetch(request: Request): Promise<Response> };
-  /** Dependency injection for tests; never supplied from HTTP. */
-  STORE?: Store;
 }
 const security = {
   "cache-control": "no-store",
@@ -123,7 +117,6 @@ export async function handleRequest(
     path = url.pathname,
     method = request.method,
     limits = capabilities(env.PLATFORM);
-  let store: Store | undefined;
   try {
     if (path === "/__app/config" && method === "GET")
       return Response.json(
@@ -149,7 +142,7 @@ export async function handleRequest(
       throw new HttpError(503, "演示环境不连接真实数据。");
     }
     assert(
-      env.MAIL_BACKEND || env.BACKEND_API_BASE,
+      env.BACKEND_API_BASE,
       "请先配置 BACKEND_API_BASE。",
       503,
     );
@@ -165,9 +158,7 @@ export async function handleRequest(
       token?: string,
       body?: string,
     ) => {
-      const target = env.MAIL_BACKEND
-        ? `https://cloud-mail-backend/api${p}`
-        : `${resolveBackendUrl(env.BACKEND_API_BASE!, p.split("?")[0]!)}${p.includes("?") ? p.slice(p.indexOf("?")) : ""}`;
+      const target = `${resolveBackendUrl(env.BACKEND_API_BASE!, p.split("?")[0]!)}${p.includes("?") ? p.slice(p.indexOf("?")) : ""}`;
       const headers = new Headers({ accept: "application/json" });
       if (token) headers.set("authorization", token);
       if (body !== undefined) headers.set("content-type", "application/json");
@@ -180,23 +171,8 @@ export async function handleRequest(
       });
       return env.MAIL_BACKEND ? env.MAIL_BACKEND.fetch(req) : fetch(req);
     };
-    const data = async <T>(
-      p: string,
-      m = "GET",
-      token?: string,
-      body?: unknown,
-    ): Promise<T> => {
-      const r = await upstream(
-        p,
-        m,
-        token,
-        body === undefined ? undefined : JSON.stringify(body),
-      );
-      assert(
-        r.status < 300,
-        "邮件后端未能完成操作。",
-        r.status >= 400 ? r.status : 502,
-      );
+    const responseData = async <T>(r: Response): Promise<T> => {
+      assert(r.status < 300 || r.status >= 400, "后端重定向已拒绝。", 502);
       let result: { code: number; message?: string; data: T };
       try {
         result = JSON.parse(await boundedText(r.body, 16 * 1024 * 1024));
@@ -204,55 +180,54 @@ export async function handleRequest(
         if (e instanceof HttpError) throw e;
         throw new HttpError(502, "后端响应无效。");
       }
+      const upstreamCode = r.ok ? result.code : r.status;
+      // Cloud Mail reports validation failures as business 501 over HTTP 200.
+      const errorStatus = r.ok && upstreamCode === 501
+        ? 400
+        : [400, 401, 403, 404, 409, 413, 429, 503].includes(upstreamCode)
+          ? upstreamCode
+          : 502;
       assert(
-        result.code === 200,
+        r.ok && result.code === 200,
         result.message || "后端操作失败。",
-        [400, 401, 403, 404, 409, 429].includes(result.code)
-          ? result.code
-          : 502,
+        errorStatus,
       );
       return result.data;
     };
-    assert(
-      env.STORE || (env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN),
-      "请先配置 Turso 数据库并运行迁移。",
-      503,
-    );
-    store =
-      env.STORE ??
-      openStore(env.TURSO_DATABASE_URL!, env.TURSO_AUTH_TOKEN!, scope);
-    const db = store;
-    const readDocument = async <T>(key: string) => db.get<T>(key);
-    const appearanceView = (value: Appearance, version: number) => ({
+    const data = async <T>(
+      p: string,
+      m = "GET",
+      token?: string,
+      body?: unknown,
+    ): Promise<T> => responseData<T>(await upstream(
+      p, m, token, body === undefined ? undefined : JSON.stringify(body),
+    ));
+    const appearanceView = (value: Appearance) => ({
       ...value,
-      image: value.image ? `/__app/images/background?v=${version}` : undefined,
-      version,
+      image: value.image ? `/__app/images/background?v=${value.version}` : undefined,
     });
-    const profileView = (value: Profile, version: number, id: string) => ({
+    const profileView = (value: Profile, id: string) => ({
       ...value,
       avatar: value.avatar
-        ? `/__app/images/avatar/${id}?v=${version}`
+        ? `/__app/images/avatar/${id}?v=${value.version}`
         : undefined,
-      version,
     });
-    const imageResponse = (image: string | undefined) => {
-      assert(image, "图片不存在。", 404);
-      const [head, b64] = image.split(",");
-      const bytes = Uint8Array.from(atob(b64!), (c) => c.charCodeAt(0));
-      return new Response(bytes, {
-        headers: { ...security, "content-type": head!.slice(5).split(";")[0]! },
+    const imageResponse = async (p: string, token?: string) => {
+      const r = await upstream(p, "GET", token);
+      const mime = r.headers.get("content-type")?.split(";")[0];
+      if (!r.ok || !["image/png", "image/jpeg", "image/webp"].includes(mime || "")) {
+        await responseData(r);
+        throw new HttpError(502, "后端图片响应无效。");
+      }
+      return new Response(r.body, {
+        headers: { ...security, "content-type": mime! },
       });
     };
     if (path === "/__app/appearance" && method === "GET") {
-      const saved = await readDocument<Appearance>("appearance");
-      return json(
-        appearanceView(saved?.value ?? defaultAppearance, saved?.version ?? 0),
-      );
+      return json(appearanceView(await data<Appearance>("/ui/appearance")));
     }
     if (path === "/__app/images/background" && method === "GET")
-      return imageResponse(
-        (await readDocument<Appearance>("appearance"))?.value.image,
-      );
+      return imageResponse("/ui/images/background");
     const inputText = async () =>
       boundedText(
         request.body,
@@ -277,7 +252,6 @@ export async function handleRequest(
     };
     if (path === "/api/login" && method === "POST") {
       const body = await input();
-      const revision = await db.revision();
       const result = await data<{ token: string }>(
         "/login",
         "POST",
@@ -290,20 +264,11 @@ export async function handleRequest(
         "GET",
         result.token,
       );
-      const state = await db.access(String(user.userId));
-      assert(!state.blocked, "账号已停用，请联系管理员。", 403);
-      // Read this after the user's version. A concurrent change cannot mint an old token at a new version.
-      assert(
-        (await db.revision()) === revision,
-        "登录期间账号状态发生变更，请重新输入密码登录。",
-        409,
-      );
       const ticket = await seal(
         {
           token: result.token,
           userId: String(user.userId),
           scope,
-          version: state.version,
           expires: Date.now() + 7 * 86400_000,
         },
         env.SESSION_SECRET,
@@ -314,19 +279,9 @@ export async function handleRequest(
     }
     const sealed = readSessionCookie(request.headers.get("cookie"));
     const ticket = sealed ? await unseal(sealed, env.SESSION_SECRET) : null;
-    assert(ticket && ticket.scope === scope, "登录已失效，请重新登录。", 401);
-    const state = await db.access(ticket.userId);
-    assert(
-      !state.blocked && state.version === ticket.version,
-      "账号状态或密码已变更，请重新登录。",
-      401,
-    );
-    const token = ticket.token;
     if (path === "/api/logout" && method === "DELETE") {
-      // Clear our cookie even if the upstream is unavailable; bumping the version revokes copies too.
-      await db.revoke(ticket.userId);
       try {
-        await data("/logout", "DELETE", token);
+        if (ticket?.scope === scope) await data("/logout", "DELETE", ticket.token);
       } catch {
         /* upstream expiry cannot keep this app logged in */
       }
@@ -334,34 +289,21 @@ export async function handleRequest(
         "set-cookie": clearSessionCookie(),
       });
     }
+    assert(ticket && ticket.scope === scope, "登录已失效，请重新登录。", 401);
+    const token = ticket.token;
     const user = await data<SessionUser>("/my/loginUserInfo", "GET", token);
     assert(String(user.userId) === ticket.userId, "会话身份不匹配。", 401);
     if (path === "/api/my/loginUserInfo" && method === "GET") {
-      const saved = await readDocument<Profile>(`profile:${ticket.userId}`);
+      const profile = profileView(await data<Profile>("/ui/profile", "GET", token), ticket.userId);
       return json({
         ...user,
-        ...(saved
-          ? {
-              name: saved.value.nickname,
-              avatar: profileView(saved.value, saved.version, ticket.userId)
-                .avatar,
-            }
-          : {}),
+        name: profile.nickname,
+        avatar: profile.avatar,
       });
     }
     if (path === "/__app/profile") {
-      const key = `profile:${ticket.userId}`,
-        saved = await readDocument<Profile>(key);
       if (method === "GET")
-        return json(
-          profileView(
-            saved?.value ?? {
-              nickname: user.name || user.email.split("@")[0]!,
-            },
-            saved?.version ?? 0,
-            ticket.userId,
-          ),
-        );
+        return json(profileView(await data<Profile>("/ui/profile", "GET", token), ticket.userId));
       assert(method === "PUT", "请求方法不支持。", 405);
       const body = await input();
       assert(
@@ -370,32 +312,26 @@ export async function handleRequest(
           body.nickname.trim().length <= 30,
         "昵称需要 1–30 个字符。",
       );
-      const value: Profile = {
+      const value = {
         nickname: body.nickname.trim(),
-        avatar:
-          body.avatar === undefined
-            ? saved?.value.avatar
-            : imageData(body.avatar, true),
+        version: body.version,
+        ...(body.avatar === undefined ? {} : { avatar: body.avatar === null ? null : imageData(body.avatar, true) }),
       };
-      const version = await db.put(key, value, Number(body.version));
-      return json(profileView(value, version, ticket.userId));
+      return json(profileView(await data<Profile>("/ui/profile", "PUT", token, value), ticket.userId));
     }
     if (path === `/__app/images/avatar/${ticket.userId}` && method === "GET")
-      return imageResponse(
-        (await readDocument<Profile>(`profile:${ticket.userId}`))?.value.avatar,
-      );
+      return imageResponse("/ui/images/avatar", token);
     if (path === "/__app/appearance") {
       allow(user, "setting:set");
       assert(method === "PUT", "请求方法不支持。", 405);
       const body = await input();
-      const saved = await readDocument<Appearance>("appearance");
       const value = appearanceData(body);
-      value.image =
-        body.image === undefined ? saved?.value.image : imageData(body.image);
-      if (value.background !== "image") value.image = undefined;
-      assert(value.background !== "image" || value.image, "请先上传背景图片。");
-      const version = await db.put("appearance", value, Number(body.version));
-      return json(appearanceView(value, version));
+      const patch = {
+        ...value,
+        version: body.version,
+        ...(body.image === undefined ? {} : { image: body.image === null ? null : imageData(body.image) }),
+      };
+      return json(appearanceView(await data<Appearance>("/ui/appearance", "PUT", token, patch)));
     }
     const targetUser = async (id: unknown, email: unknown) => {
       allow(user, "user:query");
@@ -487,72 +423,36 @@ export async function handleRequest(
 
       if (op === "status") {
         assert(body.status === 0 || body.status === 1, "账号状态无效。");
-        const lock = await db.acquire(id);
-        try {
-          await data("/user/setStatus", "PUT", token, {
-            userId: target.userId,
-            status: body.status,
-          });
-        } catch (e) {
-          await db.release(id, lock.version, true);
-          throw new HttpError(
-            502,
-            "新界面已暂时锁定该账号，后端状态同步未完成；请再次执行启用或停用以确认状态。",
-          );
-        }
-        await db.release(id, lock.version, body.status === 1);
+        await data("/user/setStatus", "PUT", token, {
+          userId: target.userId,
+          status: body.status,
+        });
         return json(null);
       }
       if (op === "password") {
-        const next = password(body.password);
-        const lock = await db.acquire(id);
-        try {
-          await data("/user/setPwd", "PUT", token, {
-            userId: target.userId,
-            password: next,
-          });
-        } catch {
-          await db.release(id, lock.version, true);
-          throw new HttpError(
-            502,
-            "账号已暂时锁定，密码修改未确认；请重新设置密码后再启用。",
-          );
-        }
-        await db.release(
-          id,
-          lock.version,
-          lock.previous || target.status === 1,
-        );
+        await data("/user/setPwd", "PUT", token, {
+          userId: target.userId,
+          password: password(body.password),
+        });
         return json(null);
       }
       assert(
         body.confirmEmail === target.email,
         "请输入完整邮箱确认永久删除。",
       );
-      const lock = await db.acquire(id);
-      try {
-        await data("/user/setStatus", "PUT", token, {
-          userId: target.userId,
-          status: 1,
-        });
-      } catch {
-        await db.release(id, lock.version, true);
-        throw new HttpError(
-          502,
-          "新界面已锁定账号，但后端停用失败，未执行删除。",
-        );
-      }
+      await data("/user/setStatus", "PUT", token, {
+        userId: target.userId,
+        status: 1,
+      });
       try {
         await data("/user/delete" + query({ userIds: id }), "DELETE", token);
-      } catch {
-        await db.release(id, lock.version, true);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 401) throw e;
         throw new HttpError(
           502,
           "用户已停用，永久删除未完成。请刷新列表后重试。",
         );
       }
-      await db.remove(`profile:${id}`);
-      await db.release(id, lock.version, true);
       return json(null);
     }
     const mailPath = path.match(
@@ -708,20 +608,10 @@ export async function handleRequest(
         );
       }
     }
-    const r = await upstream(upstreamPath + url.search, method, token, body);
-    const headers = new Headers(security);
-    headers.set(
-      "content-type",
-      r.headers.get("content-type") || "application/json",
-    );
-    if (r.status === 401) headers.set("set-cookie", clearSessionCookie());
-    if (r.status >= 300 && r.status < 400)
-      throw new HttpError(502, "后端重定向已拒绝。");
-    return new Response(r.body, { status: r.status, headers });
+    return json(await responseData(await upstream(upstreamPath + url.search, method, token, body)));
   } catch (e) {
-    const status =
-      e instanceof HttpError ? e.status : e instanceof Conflict ? 409 : 503;
-    if (!(e instanceof HttpError) && !(e instanceof Conflict))
+    const status = e instanceof HttpError ? e.status : 503;
+    if (!(e instanceof HttpError))
       console.error(
         JSON.stringify({
           event: "gateway_unavailable",
@@ -732,12 +622,10 @@ export async function handleRequest(
     return json(
       null,
       status,
-      e instanceof HttpError || e instanceof Conflict
+      e instanceof HttpError
         ? e.message
-        : "服务暂不可用，请检查后端、数据库及环境配置。",
+        : "服务暂不可用，请检查邮件后端及环境配置。",
       status === 401 ? { "set-cookie": clearSessionCookie() } : {},
     );
-  } finally {
-    if (store && !env.STORE) store.close();
   }
 }

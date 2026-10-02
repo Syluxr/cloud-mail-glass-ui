@@ -1,15 +1,23 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "cloud-mail-glass-ui",
+  "account_id": "ac487e9ee99d9e32a54e72026bae4871",
   "main": "worker/index.ts",
   "compatibility_date": "2026-09-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mail.mourn.top/*", "zone_id": "f7e7347bcd64110b0377b96b38c2304d" }],
+  "services": [{ "binding": "MAIL_BACKEND", "service": "cloud-mail" }],
   "assets": {
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/__app/*"]
   },
   "vars": {
-    "APP_MODE": "production"
+    "APP_MODE": "production",
+    "BACKEND_API_BASE": "https://mail.noctis.eu.cc/api",
+    "BACKEND_INSTANCE": "cloud-mail-production",
+    "ALLOWED_ORIGINS": "https://mail.mourn.top"
   },
   "previews": {},
   "observability": {

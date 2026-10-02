@@ -5,7 +5,12 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
-      miniflare: { bindings: { APP_MODE: 'demo' } },
+      miniflare: {
+        bindings: { APP_MODE: 'demo', ALLOWED_ORIGINS: '' },
+        serviceBindings: {
+          MAIL_BACKEND: async () => Response.json({ code: 503, message: 'Demo has no backend' }, { status: 503 }),
+        },
+      },
     }),
   ],
   test: {
