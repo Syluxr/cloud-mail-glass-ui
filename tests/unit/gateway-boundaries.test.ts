@@ -1,21 +1,9 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
-import { createClient } from "@libsql/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { handleRequest, type GatewayEnv } from "../../server/gateway";
-import { SqlStore } from "../../server/store";
 import { defaultAppearance } from "../../shared/contracts";
 
-const disposers: Array<() => void> = [];
-afterEach(() => {
-  for (const close of disposers.splice(0)) close();
-});
-
 async function fixture(platform = "cloudflare") {
-  const client = createClient({ url: "file::memory:" });
-  await client.executeMultiple(readFileSync("migrations/001_app.sql", "utf8"));
-  disposers.push(() => client.close());
-  const store = new SqlStore(client, "backend-test");
   const admin = {
     userId: 1,
     email: "root@example.com",
@@ -34,17 +22,31 @@ async function fixture(platform = "cloudflare") {
   };
   let failLogout = false;
   let prefixCollisions = false;
+  let sequence = 0;
+  const sessions = new Map<string, typeof admin>();
+  let savedAppearance = { ...defaultAppearance, version: 0 };
   const backend = vi.fn(async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     let value: unknown = null;
     if (url.pathname === "/api/login") {
-      const input = await request.json();
+      const input = await request.clone().json();
+      const account = input.email === admin.email ? admin : user;
+      if (account.status === 1) return Response.json({ code: 403, message: "账号已停用" });
+      const token = `backend-session-${++sequence}`;
+      sessions.set(token, account);
       value = {
-        token: input.email === admin.email ? "admin-token" : "user-token",
+        token,
       };
+    } else if (url.pathname === "/api/ui/appearance" && request.method === "GET") {
+      value = savedAppearance;
     } else if (url.pathname === "/api/my/loginUserInfo") {
-      value =
-        request.headers.get("authorization") === "admin-token" ? admin : user;
+      value = sessions.get(request.headers.get("authorization") || "");
+      if (!value) return Response.json({ code: 401, message: "会话已被后端撤销" });
+    } else if (url.pathname === "/api/ui/appearance" && request.method === "PUT") {
+      const body = await request.clone().json();
+      if (body.version !== savedAppearance.version) return Response.json({ code: 409, message: "其他窗口已修改" }, { status: 409 });
+      savedAppearance = { ...body, version: body.version + 1 };
+      value = savedAppearance;
     } else if (url.pathname === "/api/user/list") {
       const num = Number(url.searchParams.get("num"));
       value =
@@ -59,9 +61,14 @@ async function fixture(platform = "cloudflare") {
             }
           : { list: [user], total: prefixCollisions ? 51 : 1 };
     } else if (url.pathname === "/api/user/setStatus") {
-      user.status = (await request.json()).status;
+      user.status = (await request.clone().json()).status;
+      if (user.status === 1) for (const [token, account] of sessions) if (account.userId === 2) sessions.delete(token);
+    } else if (url.pathname === "/api/user/setPwd") {
+      for (const [token, account] of sessions) if (account.userId === 2) sessions.delete(token);
     } else if (url.pathname === "/api/logout" && failLogout) {
       throw new Error("simulated upstream outage");
+    } else if (url.pathname === "/api/logout") {
+      sessions.delete(request.headers.get("authorization") || "");
     } else if (url.pathname === "/api/allEmail/list") {
       value = {
         list: [
@@ -86,7 +93,6 @@ async function fixture(platform = "cloudflare") {
     BACKEND_API_BASE: "https://backend.example/api",
     SESSION_SECRET: "a".repeat(64),
     MAIL_BACKEND: { fetch: backend },
-    STORE: store,
   };
   const call = (path: string, cookie = "", method = "GET", body?: unknown) =>
     handleRequest(
@@ -113,7 +119,6 @@ async function fixture(platform = "cloudflare") {
     call,
     login,
     backend,
-    store,
     collisions: () => {
       prefixCollisions = true;
     },
@@ -214,7 +219,7 @@ describe("gateway persistence and operation boundaries", () => {
     });
   });
 
-  it("rejects a login that began with old credentials before a password change completed", async () => {
+  it("rejects a cookie when the backend revokes a minted token before identity verification", async () => {
     const f = await fixture();
     const adminCookie = await f.login(true);
     let release!: () => void;
@@ -228,8 +233,10 @@ describe("gateway persistence and operation boundaries", () => {
     const original = f.backend.getMockImplementation()!;
     f.backend.mockImplementation(async (request) => {
       if (new URL(request.url).pathname === "/api/login") {
+        const response = await original(request);
         notifyStarted();
         await gate;
+        return response;
       }
       return original(request);
     });
@@ -251,18 +258,18 @@ describe("gateway persistence and operation boundaries", () => {
       release();
     }
     const response = await loginInProgress;
-    expect(response.status).toBe(409);
-    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.status).toBe(401);
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
-  it("clears the cookie and revokes copied sessions even when upstream logout fails", async () => {
+  it("clears the local cookie when upstream logout fails without claiming upstream revocation", async () => {
     const f = await fixture();
     const cookie = await f.login();
     f.failLogout();
     const response = await f.call("/api/logout", cookie, "DELETE");
     expect(response.status).toBe(200);
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect((await f.call("/api/email/list", cookie)).status).toBe(401);
+    expect((await f.call("/api/email/list", cookie)).status).toBe(200);
   });
 
   it("requires an exact deletion confirmation before changing account state", async () => {
@@ -273,7 +280,6 @@ describe("gateway persistence and operation boundaries", () => {
       confirmEmail: "user",
     });
     expect(response.status).toBe(400);
-    expect(await f.store.access("2")).toEqual({ version: 0, blocked: false });
     expect(
       f.backend.mock.calls.some(([r]) =>
         ["/api/user/setStatus", "/api/user/delete"].includes(

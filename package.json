@@ -17,11 +17,9 @@
     "test:unit": "vitest run --config vitest.config.ts",
     "test:worker": "vitest run --config vitest.worker.config.ts",
     "build:cloudflare": "pnpm build",
-    "build:vercel": "tsc --noEmit -p api/tsconfig.json && vue-tsc --noEmit -p tsconfig.app.json && vite build --config vite.vercel.config.ts",
-    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs"
+    "build:vercel": "tsc --noEmit -p api/tsconfig.json && vue-tsc --noEmit -p tsconfig.app.json && vite build --config vite.vercel.config.ts"
   },
   "dependencies": {
-    "@libsql/client": "^0.18.0",
     "@lucide/vue": "1.48.0",
     "@tiptap/extension-link": "3.31.3",
     "@tiptap/extension-placeholder": "3.31.3",

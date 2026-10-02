@@ -5,11 +5,8 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { createClient } from "@libsql/client";
-import { SqlStore } from "../../server/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const core = vi.hoisted(() => ({ handleRequest: vi.fn() }));
@@ -204,20 +201,12 @@ describe("native Vercel Node adapter", () => {
     const real = await vi.importActual<typeof import("../../server/gateway")>(
       "../../server/gateway",
     );
-    const client = createClient({ url: "file::memory:" });
-    await client.executeMultiple(
-      readFileSync("migrations/001_app.sql", "utf8"),
-    );
-    cleanups.push(async () => {
-      client.close();
-    });
     core.handleRequest.mockImplementation((request: Request) =>
       real.handleRequest(request, {
         APP_MODE: "production",
         PLATFORM: "vercel",
         BACKEND_API_BASE: "https://backend.example/api",
         SESSION_SECRET: "a".repeat(64),
-        STORE: new SqlStore(client, "https://backend.example/api"),
         MAIL_BACKEND: {
           fetch: async (upstream) =>
             Response.json({

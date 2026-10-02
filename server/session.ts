@@ -2,7 +2,6 @@ export interface Ticket {
   token: string;
   userId: string;
   scope: string;
-  version: number;
   expires: number;
 }
 const encode = (bytes: Uint8Array) =>
@@ -55,7 +54,8 @@ export async function unseal(
       typeof data.token !== "string" ||
       typeof data.userId !== "string" ||
       typeof data.scope !== "string" ||
-      !Number.isInteger(data.version) ||
+      !data.token ||
+      !/^[1-9]\d*$/.test(data.userId) ||
       !(data.expires > Date.now())
     )
       return null;

@@ -1,18 +1,17 @@
 # 本地演示：复制为 .dev.vars 后运行 pnpm dev，无需真实邮箱或数据库。
 # .dev.vars 只用于本地 Cloudflare/Vite 网关，不会上传为生产环境变量。
 APP_MODE=demo
+ALLOWED_ORIGINS=
 
 # 真实联调：改为 production 并填入以下配置；建议使用专用测试后端。
 # 真实密钥只写在被版本库忽略的 .dev.vars，不能提交此示例文件中的真实值。
 # APP_MODE=production
 # BACKEND_API_BASE=https://mail-api.example.com/api
 # BACKEND_INSTANCE=my-mail-test
-# TURSO_DATABASE_URL=libsql://replace-with-your-test-database.turso.io
-# TURSO_AUTH_TOKEN=replace-with-your-database-read-write-token
 # SESSION_SECRET=replace-with-64-hex-characters
 
 # 会话密钥：32 随机字节的 64 位十六进制，不能使用普通密码。
 # node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-# Turso 必须先在新数据库运行 pnpm db:migrate；参见 README.md。
+# 后端须先安装 UI 扩展并完成 D1 迁移；参见 README.md。
 # 可选来源清单需与终端显示的实际本地地址相符，端口变化时同步修改。
 # ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
